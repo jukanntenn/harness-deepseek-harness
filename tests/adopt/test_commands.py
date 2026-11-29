@@ -204,6 +204,27 @@ class TestApplyRoundTrip:
         assert not (consumer.root / "docs" / "architecture.i18n.yaml").exists()
         assert "recorded 13 pair(s)" in output
 
+    def test_a_pre_existing_document_installs_no_template_word_budget(
+        self, consumer: Repo, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (consumer.root / "docs").mkdir(exist_ok=True)
+        (consumer.root / "docs" / "development.md").write_text(
+            "# Development\n\n" + "word " * 900 + "\n", encoding="utf-8"
+        )
+        commit_all(consumer)
+        assert apply_cli(*adopt_arguments()) == 0
+        output = capsys.readouterr().out
+        assert (
+            ".hdsh/docs.manifest.json: installed no word budget for the pre-existing "
+            "docs/development.md, docs/development.zh.md" in output
+        )
+        budgets = json.loads(
+            (consumer.root / ".hdsh" / "docs.manifest.json").read_text(encoding="utf-8")
+        )["docBudgets"]
+        assert "docs/development.md" not in budgets
+        assert "docs/development.zh.md" not in budgets
+        assert "docs/architecture.md" in budgets
+
     def test_an_adopt_installed_template_pair_still_records_on_reapply(
         self, consumer: Repo, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -692,6 +713,9 @@ class TestBlockers:
         error = capsys.readouterr().err
         assert "--hdsh-ref: the parameter could not be derived" in error
         assert "--account-type: the parameter could not be derived" in error
+        # The wizard message already carries its remedy; the diagnostic must
+        # not repeat it once as the reason and again as the suggestion.
+        assert error.count("was not passed and the owner type") == 1
 
     def test_refuses_invalid_parameters(
         self, consumer: Repo, capsys: pytest.CaptureFixture[str]
@@ -1081,7 +1105,48 @@ class TestWizardIntegration:
         assert verify_cli() == 1
         error = capsys.readouterr().err
         assert "no longer matches the bound board 3" in error
-        assert "rerun hdsh adopt apply with the new number to rebind" in error
+        assert "rerun hdsh adopt apply --rebind --project-number <n>" in error
+
+    def test_rebind_rewrites_the_binding_config_and_the_anchor(
+        self, consumer: Repo, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert apply_cli(*adopt_arguments()) == 0
+        commit_all(consumer, "adopt hdsh")
+        capsys.readouterr()
+        assert (
+            apply_cli(
+                *adopt_arguments(
+                    "--rebind", "--project-number", "9", "--project-title", "Moved Board"
+                )
+            )
+            == 0
+        )
+        output = capsys.readouterr().out
+        assert "--rebind: the board number and title resolve from the flags" in output
+        assert ".github/issue-management/config.json: re-rendered by --rebind" in output
+        config = json.loads(
+            (consumer.root / ".github" / "issue-management" / "config.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert config["projectNumber"] == 9
+        assert config["projectTitle"] == "Moved Board"
+        assert config["lifecycleActor"] == "consumer-bot"
+        manifest = json.loads(
+            (consumer.root / ".hdsh" / "adopt.manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["projectAnchor"] == 9
+        capsys.readouterr()
+        assert verify_cli() == 1  # placeholders remain, but no anchor drift
+        assert "no longer matches the bound board" not in capsys.readouterr().err
+
+    def test_rebind_does_not_waive_non_board_contradictions(
+        self, consumer: Repo, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert apply_cli(*adopt_arguments()) == 0
+        commit_all(consumer, "adopt hdsh")
+        assert apply_cli(*adopt_arguments("--rebind", "--account-type", "organization")) == 1
+        assert "contradicts the existing config.json accountType" in capsys.readouterr().err
 
     def test_a_matching_board_number_does_not_conflict(
         self, consumer: Repo, capsys: pytest.CaptureFixture[str]

@@ -316,12 +316,20 @@ class TestProjectScopeNotice:
         assert notice is not None
         assert "gh auth refresh -s project" in notice
 
+    def test_ghs_list_marker_form_discloses_scopes_too(self) -> None:
+        # Current gh prints the scopes line behind a `- ` list marker; the
+        # notice must fire there, or a scopeless token passes preflight.
+        notice = wizard.gh_project_scope_notice("  - Token scopes: 'gist', 'read:org', 'repo'")
+        assert notice is not None
+        assert "gh auth refresh -s project" in notice
+
     def test_no_disclosed_scopes_stay_silent(self) -> None:
         assert wizard.gh_project_scope_notice("Logged in to github.com") is None
         assert wizard.gh_project_scope_notice("") is None
 
     def test_any_mention_of_project_counts(self) -> None:
         assert wizard.gh_project_scope_notice("Token scopes: read:project, repo") is None
+        assert wizard.gh_project_scope_notice("- Token scopes: 'project', 'repo'") is None
 
 
 class TestChecklist:
@@ -351,8 +359,22 @@ class TestChecklist:
         assert all(status in output for status in STANDARD_STATUSES)
         assert "gh cannot edit those options; the mutation below sets all seven" in output
         assert 'query{user(login:"<owner>"){projectV2(number:<number>)' in output
-        assert "updateProjectV2Field(input:{projectId:$p,fieldId:$f,singleSelectOptions:[" in output
-        assert '{name:"Inbox"},{name:"Backlog"},{name:"Ready"},{name:"In progress"},' in output
+        # The current ProjectV2 schema: no projectId input, and every option
+        # needs a color from the fixed enum plus a description.
+        assert "updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:[" in output
+        assert "projectId" not in output
+        assert " -f p=" not in output
+        assert " -f f=<fieldId>" in output
+        assert (
+            '{name:"Inbox",color:"GRAY",description:""},'
+            '{name:"Backlog",color:"PURPLE",description:""},'
+            '{name:"Ready",color:"BLUE",description:""},'
+            '{name:"In progress",color:"YELLOW",description:""},'
+            '{name:"In review",color:"ORANGE",description:""},'
+            '{name:"Done",color:"GREEN",description:""},'
+            '{name:"No action",color:"RED",description:""}'
+        ) in output
+        assert "BROWN" not in output
         assert 'organization(login:"<owner>")' in output
         field_create = (
             '--name Priority --data-type SINGLE_SELECT --single-select-options "p0,p1,p2,p3"'
